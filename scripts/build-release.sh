@@ -229,7 +229,9 @@ echo "== installers (copied as-is from the agent repo @ $AGENT_SHA) =="
 git -C "$AGENT_REPO" show "$AGENT_SHA":install-agent.sh > "$OUT/install-agent.sh"
 git -C "$AGENT_REPO" show "$AGENT_SHA":install-panel.sh  > "$OUT/install-panel.sh" 2>/dev/null \
     || echo "NOTE: install-panel.sh not in agent repo at this SHA" >&2
-chmod +x "$OUT/install-agent.sh" "$OUT/install-panel.sh"
+git -C "$AGENT_REPO" show "$AGENT_SHA":quantum > "$OUT/quantum" 2>/dev/null \
+    || echo "NOTE: quantum console not in agent repo at this SHA" >&2
+chmod +x "$OUT/install-agent.sh" "$OUT/install-panel.sh" "$OUT/quantum" 2>/dev/null || true
 
 # RUNBOOK-FIXES items 1/17: the RELEASE-READY binary-hash table and the
 # installer copy-paste commands MUST come from the shipped bundle's own
@@ -310,7 +312,7 @@ README
 
 echo "== checksums + signatures =="
 ( cd "$OUT/bin" && sha256sum quantum-* engine-pub.b64 expected.json \
-      ../install-agent.sh ../install-panel.sh ../README.txt ../RELEASE-READY-HASHES.md \
+      ../install-agent.sh ../install-panel.sh ../quantum ../README.txt ../RELEASE-READY-HASHES.md \
       | sort -k2 > checksums.txt )
 sign() { openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY" -in "$1" -out "$1.sig"; }
 ( cd "$OUT/bin"
