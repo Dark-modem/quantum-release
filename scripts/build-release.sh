@@ -115,7 +115,12 @@ build_one() { # repo sha module outname versionpkg shaPkg timePkg arch [extra_ld
 
     # 1. no stale worktree may survive from an aborted run
     git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || true
-    git -C "$repo" worktree prune >/dev/null 2>&1 || true
+    # NO `worktree prune` here: from WSL, git reads the Windows-registered
+    # worktrees' C:/... paths as MISSING and prunes their metadata (the
+    # alpha.2 build orphaned wt-dev-panel exactly this way — repaired from
+    # Windows Git Bash per the AGENTS.md rule). The remove --force + rm -rf
+    # below already clear THIS script's own stale path; prune was redundant
+    # here and destructive to foreign worktrees.
     rm -rf "$wt"
     if [ -e "$wt" ]; then
         echo "FATAL: cannot clear the stale build tree $wt" >&2
