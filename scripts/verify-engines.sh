@@ -3,7 +3,8 @@
 # Verifies a packed engines folder (pack-all-engines.sh output) against
 # the engine-artifact key the shipped agent binaries pin: every pack's
 # ENGINE-PUB-KEY.txt must equal the pinned key, and every artifact must
-# match its sha256 file AND its ed25519 signature. Exit 0 only if all pass.
+# match its sha256 file AND its ed25519 signature. Empty stores or packs
+# are failures, even when the ledger cross-check is explicitly disabled.
 # (phase 14: the 2026-11-08 packs were signed with a key that no longer
 # exists — this check makes that impossible to miss again.)
 #
@@ -40,7 +41,7 @@ echo "bundle pin fingerprint: $PIN"
 LEDGER_MANIFESTS=""
 PACKOK=0
 if [ -d "$LEDGER" ]; then
-    LEDGER_MANIFESTS=$(python3 - "$LEDGER" <<'PYEOF'
+    LEDGER_MANIFESTS=$(python3 -I - "$LEDGER" <<'PYEOF'
 import glob, json, os, sys
 rows = []
 for mf in sorted(glob.glob(os.path.join(sys.argv[1], "*", "MANIFEST.json"))):
@@ -51,6 +52,7 @@ for mf in sorted(glob.glob(os.path.join(sys.argv[1], "*", "MANIFEST.json"))):
 print("\n".join(rows))
 PYEOF
     ) || { echo "LEDGER ERROR: could not parse the quantum-cores manifests at $LEDGER"; exit 1; }
+    [ -n "$LEDGER_MANIFESTS" ] || { echo "LEDGER ERROR: no artifact entries in the quantum-cores manifests at $LEDGER"; exit 1; }
     echo "ledger: $LEDGER (quantum-cores clone)"
 elif [ "${QUANTUM_ALLOW_NO_CORES_LEDGER:-0}" = "1" ]; then
     echo "WARNING: LEDGER SKIPPED — no quantum-cores clone at $LEDGER (QUANTUM_ALLOW_NO_CORES_LEDGER=1): legacy self-consistency checks only, the ledger cross-check is OFF"
@@ -60,7 +62,13 @@ else
 fi
 
 cd "$DIR" || { echo "no dir $DIR"; exit 1; }
-FAIL=0; OK=0
+PUB_PEM=$(mktemp) || { echo "FATAL: could not create a temporary public key file" >&2; exit 1; }
+trap 'rm -f -- "$PUB_PEM"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+shopt -s nullglob
+FAIL=0; OK=0; VERIFIED=0
 for PK in *-pack; do
     [ -d "$PK" ] || continue
     # ledger identity: <core>-<version>-pack. RC10-PREP fixed the first-dash
@@ -76,7 +84,7 @@ for PK in *-pack; do
     if [ -n "$LEDGER_MANIFESTS" ]; then
         while IFS='|' read -r LCAND LTAG _ARCH _SHA; do
             [ -n "$LCAND" ] || continue
-            VERCAND="${LTAG#${LCAND}-v}"
+            VERCAND="${LTAG#"$LCAND"-v}"
             if [ "$BASE" = "$LCAND-$VERCAND" ]; then
                 CORE="$LCAND"; VER="$VERCAND"; TAG="$LTAG"; break
             fi
@@ -104,18 +112,21 @@ for PK in *-pack; do
     if [ "$PKFP" != "$PIN" ]; then
         echo "KEY MISMATCH in $PK (pack $PKFP != pin $PIN)"; FAIL=1; continue
     fi
+    ARTIFACTS=("$PK"/*.tar.gz)
+    LGOT=${#ARTIFACTS[@]}
+    if [ "$LGOT" -eq 0 ]; then
+        echo "NO ARTIFACTS in $PK"; FAIL=1; continue
+    fi
     openssl pkey -pubin -in <(printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' \
-        "$(printf '%s' "$PKB64" | fold -w 64)") -out /tmp/eng-pub.pem 2>/dev/null || { echo "bad key file in $PK"; FAIL=1; continue; }
+        "$(printf '%s' "$PKB64" | fold -w 64)") -out "$PUB_PEM" 2>/dev/null || { echo "bad key file in $PK"; FAIL=1; continue; }
     if [ -n "$LEDGER_MANIFESTS" ]; then
         LWANT=$(printf '%s\n' "$LEDGER_MANIFESTS" | grep -cF "$CORE|$TAG|")
-        LGOT=$(ls "$PK"/*.tar.gz 2>/dev/null | wc -l)
         if [ "$LWANT" -ne "$LGOT" ]; then
             echo "LEDGER FAIL: $PK holds $LGOT artifacts but the ledger lists $LWANT for $TAG"
             FAIL=1
         fi
     fi
-    for ART in "$PK"/*.tar.gz; do
-        [ -e "$ART" ] || continue
+    for ART in "${ARTIFACTS[@]}"; do
         SHAFILE="$ART.sha256"; SIGB64="$ART.sig.b64"
         if ( cd "$PK" && sha256sum -c "$(basename "$SHAFILE")" >/dev/null 2>&1 ); then
             OK=$((OK+1))
@@ -136,17 +147,21 @@ for PK in *-pack; do
                 fi
             fi
         fi
-        if base64 -d "$SIGB64" | openssl pkeyutl -verify -rawin -pubin -inkey /tmp/eng-pub.pem \
+        if base64 -d "$SIGB64" | openssl pkeyutl -verify -rawin -pubin -inkey "$PUB_PEM" \
             -in "$ART" -sigfile /dev/stdin >/dev/null 2>&1; then
             OK=$((OK+1))
+            VERIFIED=$((VERIFIED+1))
         else
             echo "SIG FAIL: $SIGB64"; FAIL=1
         fi
     done
 done
+if [ "$VERIFIED" -eq 0 ]; then
+    echo "FATAL: no engine artifacts verified"
+    FAIL=1
+fi
 echo "verified: $OK artifact checks passed (sha256 + ed25519 sig each)"
 if [ -n "$LEDGER_MANIFESTS" ]; then
     echo "ledger: $PACKOK packs matched their quantum-cores MANIFEST.json (no unmapped/unledgered packs)"
 fi
-rm -f /tmp/eng-pub.pem
-exit $FAIL
+exit "$FAIL"
