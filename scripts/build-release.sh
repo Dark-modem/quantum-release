@@ -233,6 +233,18 @@ git -C "$AGENT_REPO" show "$AGENT_SHA":quantum > "$OUT/quantum" 2>/dev/null \
     || echo "NOTE: quantum console not in agent repo at this SHA" >&2
 chmod +x "$OUT/install-agent.sh" "$OUT/install-panel.sh" "$OUT/quantum" 2>/dev/null || true
 
+# ONE version everywhere (2026-11-30 human order: the menu said "installer
+# v1.6.2" while the release was alpha.16 and looked stale). The shipped
+# install-panel.sh is stamped with THIS release tag, so the release asset, the
+# installer banner, `--script-version` and the console all report the same
+# version. The repo copy keeps its own dev version; only the shipped copy is
+# stamped — and it is checksummed/signed below like every other file.
+if [ -f "$OUT/install-panel.sh" ]; then
+    sed -i "s/^SCRIPT_VERSION=.*/SCRIPT_VERSION=\"$VERSION\"/" "$OUT/install-panel.sh"
+    grep -q "^SCRIPT_VERSION=\"$VERSION\"" "$OUT/install-panel.sh" \
+        || { echo "FATAL: could not stamp SCRIPT_VERSION in install-panel.sh" >&2; exit 1; }
+fi
+
 # RUNBOOK-FIXES items 1/17: the RELEASE-READY binary-hash table and the
 # installer copy-paste commands MUST come from the shipped bundle's own
 # checksums.txt (the signed source of truth) — hand-written tables went
