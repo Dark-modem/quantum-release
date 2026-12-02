@@ -233,16 +233,13 @@ git -C "$AGENT_REPO" show "$AGENT_SHA":quantum > "$OUT/quantum" 2>/dev/null \
     || echo "NOTE: quantum console not in agent repo at this SHA" >&2
 chmod +x "$OUT/install-agent.sh" "$OUT/install-panel.sh" "$OUT/quantum" 2>/dev/null || true
 
-# ONE version everywhere (2026-11-30 human order: the menu said "installer
-# v1.6.2" while the release was alpha.16 and looked stale). The shipped
-# install-panel.sh is stamped with THIS release tag, so the release asset, the
-# installer banner, `--script-version` and the console all report the same
-# version. The repo copy keeps its own dev version; only the shipped copy is
-# stamped — and it is checksummed/signed below like every other file.
+# The installer keeps its OWN version (human order 2026-12-01: the menu must
+# report 1.7.0, not a release tag). Refuse to ship a bundle whose installer
+# lost that line; the release tag is still recorded in MANIFEST.json.
 if [ -f "$OUT/install-panel.sh" ]; then
-    sed -i "s/^SCRIPT_VERSION=.*/SCRIPT_VERSION=\"$VERSION\"/" "$OUT/install-panel.sh"
-    grep -q "^SCRIPT_VERSION=\"$VERSION\"" "$OUT/install-panel.sh" \
-        || { echo "FATAL: could not stamp SCRIPT_VERSION in install-panel.sh" >&2; exit 1; }
+    grep -q '^SCRIPT_VERSION="v[0-9]' "$OUT/install-panel.sh" \
+        || { echo "FATAL: install-panel.sh has no explicit SCRIPT_VERSION" >&2; exit 1; }
+    echo "installer version: $(sed -n 's/^SCRIPT_VERSION="\(.*\)"/\1/p' "$OUT/install-panel.sh" | head -1)"
 fi
 
 # RUNBOOK-FIXES items 1/17: the RELEASE-READY binary-hash table and the
@@ -275,7 +272,7 @@ Germany (ARM64, panel):
 \`\`\`
 sudo bash install-panel.sh --verify-only --binary bin/quantum-panel-linux-arm64 \\
     --checksum $PANEL_ARM
-sudo bash install-panel.sh --binary bin/quantum-panel-linux-arm64 \\
+sudo bash install-panel.sh --domain panel.example.com --binary bin/quantum-panel-linux-arm64 \\
     --checksum $PANEL_ARM --generate-password
 \`\`\`
 
@@ -306,9 +303,12 @@ sha256 checksums + ed25519 signatures, and this bundle's public signing key.
 
 OFFLINE INSTALL (no GitHub access needed):
   1. copy this whole directory to the server (scp/USB)
-  2. panel (foreign server): pick the checksum for YOUR architecture from
-     bin/checksums.txt (signed — see VERIFY below), then:
-       sudo bash install-panel.sh --binary bin/quantum-panel-linux-<arch> \
+  2. panel (foreign server): use a domain whose DNS points to the server
+     and pick the checksum for YOUR architecture from bin/checksums.txt.
+     The bundle works without GitHub; certificate issuance still needs ACME.
+     Replace the example domain and use the signed checksum (see VERIFY):
+       sudo bash install-panel.sh --domain panel.example.com \
+            --binary bin/quantum-panel-linux-<arch> \
             --checksum <sha256 from bin/checksums.txt> --generate-password
   3. agent (each Iran/foreign server): pick your architecture's checksum
      from bin/checksums.txt, then:
@@ -355,8 +355,8 @@ vj_capture() { # <binary> <outfile> — the MANIFEST is built from the binaries'
     exit 1
   }
 }
-vj_capture "$OUT/bin/quantum-panel-linux-amd64" /tmp/.rc-panel-vj.json
-vj_capture "$OUT/bin/quantum-agent-linux-amd64" /tmp/.rc-agent-vj.json
+vj_capture "$OUT/bin/quantum-panel-linux-amd64" "$OUT/.rc-panel-vj.json"
+vj_capture "$OUT/bin/quantum-agent-linux-amd64" "$OUT/.rc-agent-vj.json"
 MANIFEST="$OUT/MANIFEST.json"
 PANEL_AMD="$(awk '$2=="quantum-panel-linux-amd64"{print $1}' "$OUT/bin/checksums.txt")"
 PANEL_ARM="$(awk '$2=="quantum-panel-linux-arm64"{print $1}' "$OUT/bin/checksums.txt")"
@@ -368,8 +368,6 @@ for __s in "$PANEL_AMD" "$PANEL_ARM" "$AGENT_AMD" "$AGENT_ARM"; do
     exit 1
   }
 done
-PANEL_BINFO="$OUT/bin/quantum-panel-linux-amd64.buildinfo"
-AGENT_BINFO="$OUT/bin/quantum-agent-linux-amd64.buildinfo"
 BUILD_HOST="$(hostname)"
 BUILD_HOST_USER="$(whoami)"
 # The protocol SHA is GENERATED from the pinned go.mod pseudo-versions — not
@@ -409,23 +407,32 @@ PROTOCOL_SHA="$(git -C "$PANEL_REPO/../quantum-protocol" rev-parse "${PROTO_PANE
 EXPECTED_FILE="$OUT/bin/expected.json"
 [ -s "$EXPECTED_FILE" ] || { echo "FATAL: $EXPECTED_FILE missing — gen-expected.py did not run" >&2; exit 1; }
 python3 - "$MANIFEST" "$EXPECTED_FILE" <<PYMAN
-import json, os, sys, subprocess
+import json, os, sys
 
 out = sys.argv[1]
+bundle = os.path.dirname(out)
 expected = json.load(open(sys.argv[2]))
-panel_amd = "$PANEL_AMD"; panel_arm = "$PANEL_ARM"
-agent_amd = "$AGENT_AMD"; agent_arm = "$AGENT_ARM"
 
-def binfo(path):
-    d = {}
-    if os.path.exists(path):
-        for line in open(path):
-            k, _, v = line.strip().partition('=')
-            if v: d[k] = v
-    return d
+def binary(name, sha256):
+    path = os.path.join(bundle, "bin", name)
+    arch = name.rsplit("-", 1)[1]
+    # Check the actual ELF64 little-endian e_machine, not just the build stamp.
+    with open(path, "rb") as f:
+        header = f.read(20)
+    if (len(header) != 20 or header[:6] != b"\x7fELF\x02\x01" or
+            int.from_bytes(header[18:20], "little") != {"amd64": 62, "arm64": 183}[arch]):
+        sys.exit(f"FATAL: {name} is not an ELF64 {arch} binary — MANIFEST refused")
+    try:
+        with open(path + ".buildinfo") as f:
+            build = dict(line.strip().split("=", 1) for line in f)
+    except (OSError, ValueError) as err:
+        sys.exit(f"FATAL: {name} invalid buildinfo: {err} — MANIFEST refused")
+    if build.get("arch") != arch:
+        sys.exit(f"FATAL: {name} buildinfo arch={build.get('arch')!r}, expected {arch} — MANIFEST refused")
+    return {"sha256": sha256, "size": os.path.getsize(path), "build": build}
 
-pj = json.loads(open('/tmp/.rc-panel-vj.json').read()) if os.path.exists('/tmp/.rc-panel-vj.json') else {}
-aj = json.loads(open('/tmp/.rc-agent-vj.json').read()) if os.path.exists('/tmp/.rc-agent-vj.json') else {}
+pj = json.load(open(os.path.join(bundle, '.rc-panel-vj.json')))
+aj = json.load(open(os.path.join(bundle, '.rc-agent-vj.json')))
 
 # The binaries' OWN self-report must equal what the source generates. A
 # mismatch means a stale/wrong tree got this far — refuse to write a
@@ -458,10 +465,10 @@ man = {
                  "pin_mismatch": "$PROTO_PIN_MISMATCH"}
   },
   "binaries": {
-    "quantum-panel-linux-amd64": {"sha256": "$PANEL_AMD", "size": os.path.getsize("$OUT/bin/quantum-panel-linux-amd64"), "build": binfo("$PANEL_BINFO")},
-    "quantum-panel-linux-arm64": {"sha256": "$PANEL_ARM", "size": os.path.getsize("$OUT/bin/quantum-panel-linux-arm64"), "build": binfo("$PANEL_BINFO")},
-    "quantum-agent-linux-amd64": {"sha256": "$AGENT_AMD", "size": os.path.getsize("$OUT/bin/quantum-agent-linux-amd64"), "build": binfo("$AGENT_BINFO")},
-    "quantum-agent-linux-arm64": {"sha256": "$AGENT_ARM", "size": os.path.getsize("$OUT/bin/quantum-agent-linux-arm64"), "build": binfo("$AGENT_BINFO")}
+    "quantum-panel-linux-amd64": binary("quantum-panel-linux-amd64", "$PANEL_AMD"),
+    "quantum-panel-linux-arm64": binary("quantum-panel-linux-arm64", "$PANEL_ARM"),
+    "quantum-agent-linux-amd64": binary("quantum-agent-linux-amd64", "$AGENT_AMD"),
+    "quantum-agent-linux-arm64": binary("quantum-agent-linux-arm64", "$AGENT_ARM")
   },
   "panel_version": pj.get("version", "$VERSION"),
   "panel_migrations": pj.get("migrations"),
@@ -476,6 +483,7 @@ man = {
 json.dump(man, open(out, 'w'), indent=2, sort_keys=True)
 print('MANIFEST.json written')
 PYMAN
+rm -f "$OUT/.rc-panel-vj.json" "$OUT/.rc-agent-vj.json"
 sign "$MANIFEST"
 echo "   MANIFEST.json signed (self-report == generated expectations)"
 grep -E '"release"|"panel"|"agent"' "$MANIFEST" | head -4
