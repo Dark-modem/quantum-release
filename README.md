@@ -64,12 +64,15 @@ bash scripts/stage-release.sh dist/quantum-bundle-vX.Y.Z.zip <release key> <stag
   release key — the one `install-agent.sh` pins. `--check <dir>` verifies a
   finished set: the stage, or the twelve files downloaded back from the
   release.
+- The console in a bundle reports the release it belongs to: the builder
+  stamps its `QUANTUM_VERSION` line with the version being built. The two
+  installers are the committed bytes and keep their own versions.
 - `QUANTUM_RELEASE_KEY_PIN=skip` is for a rehearsal with a throwaway key
   only; such a stage is stamped `UNPUBLISHABLE` and must not be published.
 
-`bash tests/stage_release_test.sh`, `bash tests/next_version_test.sh` and
-`bash tests/build_release_key_test.sh` cover the three scripts without a
-build, a network or the real keys.
+`bash tests/stage_release_test.sh`, `bash tests/next_version_test.sh`,
+`bash tests/build_release_key_test.sh` and `bash tests/build_release_console_test.sh`
+cover the scripts without a build, a network or the real keys.
 
 ## Channel catalog v1 (offline)
 
