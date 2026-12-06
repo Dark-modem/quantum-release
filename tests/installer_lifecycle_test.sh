@@ -12,34 +12,47 @@
 #      reports active, the upgrade ROLLS BACK to the previous binary.
 #   D. panel --upgrade keeps config and rolls back the same way.
 #
-# BACKEND-27: parameterized — the rc6 zip path + fixed container name were
-# hardcoded; the bundle top dir is now derived from the zip itself.
-# Usage: installer_lifecycle_test.sh [bundle-zip]   (default: the rc6 zip)
+# Usage: installer_lifecycle_test.sh <verified-bundle-zip> (exit 77: Docker unavailable).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-CT="${LIFECYCLE_CT:-quantum-test-installers-lc}"
-ZIP="${1:-$PWD/dist/quantum-bundle-v0.3.4-rc6.zip}"
-WORK="$PWD/tests/.lifecycle-work"
+ZIP=${1:?usage: installer_lifecycle_test.sh <verified-bundle-zip>}
+[ -f "$ZIP" ] || { echo "FAIL: bundle zip missing" >&2; exit 1; }
+docker info >/dev/null 2>&1 || { echo "SKIP: docker not reachable" >&2; exit 77; }
 
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/quantum-lifecycle.XXXXXXXX")
+CT=''
 cleanup() {
-    docker rm -f "$CT" >/dev/null 2>&1 || true
-    rm -rf "$WORK"
-    echo "== proof: no lifecycle test resources remain =="
-    docker ps -a --format '{{.Names}}' | grep -x "$CT" && echo "LEFTOVER!" || echo "container: none ✓"
+    local rc=$?
+    trap - EXIT
+    if [[ $CT =~ ^[0-9a-f]{64}$ ]]; then
+        if ! docker rm -f "$CT" >/dev/null; then
+            echo "FAIL: could not remove this run's test container: $CT" >&2
+            (( rc != 0 )) || rc=1
+        fi
+    fi
+    rm -rf -- "$WORK" || rc=1
+    if (( rc == 0 )); then echo '== installer lifecycle test PASSED =='; fi
+    exit "$rc"
 }
 trap cleanup EXIT
-docker info >/dev/null 2>&1 || { echo "SKIP: docker not reachable"; trap - EXIT; exit 0; }
-[ -f "$ZIP" ] || { echo "FAIL: bundle zip missing"; exit 1; }
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-rm -rf "$WORK"; mkdir -p "$WORK"
+name=${LIFECYCLE_CT:-quantum-test-installers-lc-${WORK##*.}}
+[[ $name =~ ^quantum-test-[a-zA-Z0-9_.-]+$ ]] || { echo 'FAIL: use a quantum-test-* name' >&2; exit 2; }
 unzip -q "$ZIP" -d "$WORK"
-BD="$(find "$WORK" -maxdepth 1 -mindepth 1 -type d | head -1)"
+BD="$(find "$WORK" -maxdepth 1 -mindepth 1 -type d -print -quit)"
 [ -n "$BD" ] || { echo "FAIL: the zip has no top-level directory"; exit 1; }
 
-docker rm -f "$CT" >/dev/null 2>&1 || true
-docker run -d --name "$CT" ubuntu:24.04 sleep 3600 >/dev/null
-docker cp "$(cygpath -w "$BD")" "$CT":/bundle
+# A name collision belongs to another run. Address our container only by
+# the immutable ID returned by create, including during error cleanup.
+created=$(docker create --pull=never --network none --name "$name" ubuntu:24.04 sleep 3600)
+[[ $created =~ ^[0-9a-f]{64}$ ]] || { echo 'FAIL: docker create returned no container ID' >&2; exit 1; }
+CT=$created
+docker start "$CT" >/dev/null
+if command -v cygpath >/dev/null 2>&1; then BD=$(cygpath -w "$BD"); fi
+docker cp "$BD" "$CT":/bundle
 docker exec "$CT" bash -c "chmod 755 /bundle/bin/* /bundle/install-*.sh"
 
 echo "== A. agent --uninstall removes only Quantum-owned files =="
@@ -151,5 +164,3 @@ NOW_SUM=$(sha256sum /usr/local/bin/quantum-panel | cut -d" " -f1)
 grep -q "panel-config-keep" /etc/quantum-panel/panel.json || { echo "FAIL: panel config not kept"; exit 1; }
 echo "D-OK: panel upgrade rolled back, config kept"
 '
-
-echo "== installer lifecycle test PASSED =="
