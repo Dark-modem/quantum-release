@@ -34,6 +34,43 @@ checks that resource ownership without Docker; it does not test an
 installation. `bash tests/verify_bundle_pin_test.sh` checks that nothing is
 unpacked before the digest is trusted.
 
+## Build and publish on GitHub
+
+A release does not need a laptop: the `Release` workflow of
+`Dark-modem/quantum-panel` runs these scripts on a GitHub runner. A merge
+into `main` publishes the next `vX.Y.Z` as a pre-release, the owner's
+confirmation turns that same release into `Latest`, and a Dev build is
+started by hand from `dev` and is never what a default install resolves to.
+
+```
+bash scripts/next-version.sh <panel-repo>            # the next vX.Y.Z; creates nothing
+QUANTUM_PANEL_REPO=… QUANTUM_AGENT_REPO=… PANEL_SHA=… AGENT_SHA=… \
+QUANTUM_SIGNING_KEY=<release key, written from the repository's secret> \
+QUANTUM_ENGINE_PUB_B64=keys/engine-pub.b64 QUANTUM_REQUIRE_ENGINE_KEY=1 \
+QUANTUM_CORES_DIR=<a clone of quantum-cores> ENGINES_LABEL=<that clone's commit> \
+    bash scripts/build-release.sh vX.Y.Z
+bash scripts/verify-bundle.sh dist/quantum-bundle-vX.Y.Z.zip <its sha256>
+bash scripts/stage-release.sh dist/quantum-bundle-vX.Y.Z.zip <release key> <stage-dir>
+```
+
+- `keys/engine-pub.b64` is the PUBLIC half of the engine-artifact key — the
+  one the agent binaries pin (`alpha.29` and `alpha.30` were built with it).
+  The private half never leaves the machine that signs engine artifacts.
+  With `QUANTUM_REQUIRE_ENGINE_KEY=1` a build without that exact key stops;
+  it never generates a DEV key.
+- `stage-release.sh` makes the twelve files of a release from the bundle's
+  own bytes: nine come out of the ZIP, and `SHA256SUMS` with its signature
+  is the only thing written new. It refuses a key that is not the published
+  release key — the one `install-agent.sh` pins. `--check <dir>` verifies a
+  finished set: the stage, or the twelve files downloaded back from the
+  release.
+- `QUANTUM_RELEASE_KEY_PIN=skip` is for a rehearsal with a throwaway key
+  only; such a stage is stamped `UNPUBLISHABLE` and must not be published.
+
+`bash tests/stage_release_test.sh`, `bash tests/next_version_test.sh` and
+`bash tests/build_release_key_test.sh` cover the three scripts without a
+build, a network or the real keys.
+
 ## Channel catalog v1 (offline)
 
 `scripts/channel-catalog.py` produces and validates the signed channel catalog
