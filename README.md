@@ -14,6 +14,15 @@ Requires: go, git, openssl, python3. Env overrides: PANEL_SHA, AGENT_SHA,
 QUANTUM_PANEL_REPO, QUANTUM_AGENT_REPO, RELEASE_ARCHS, PG_IMAGE_* n/a.
 Docs: 00-ADMIN/RUNBOOK-FA.md (operator, Persian), 00-ADMIN/HANDOFF.md.
 
+## Channel catalog v1 (offline)
+
+`scripts/channel-catalog.py` produces and validates the signed channel catalog
+that a wrapper reads when it is pointed at one (`stable`, `beta`, `dev`). It is
+a data contract only: it fetches, builds and activates nothing, and the public
+one-liners do not use it yet. The contract, the evidence layout and the
+commands are in `docs/channel-catalog-v1.md`. `scripts/dev-component.py` stages
+an unsigned Core Dev candidate next to its supplied test receipt.
+
 ## v0.3.1 status (2026-11-05)
 
 NOT built. The release gate (INTEGRATION-DONE.md "E2E: PASS") was not met:
