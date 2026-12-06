@@ -264,7 +264,7 @@ export VERSION PANEL_REPO AGENT_REPO PANEL_SHA AGENT_SHA OUT
 ( python3 "$(dirname "${BASH_SOURCE[0]}")/gen-expected.py" "$PANEL_REPO" "$PANEL_SHA" "$AGENT_REPO" "$AGENT_SHA" "$OUT/bin/expected.json" ) || exit 1
 ( bash "$(dirname "${BASH_SOURCE[0]}")/post-build-verify.sh" "$OUT/bin" "$PANEL_SHA" "$AGENT_SHA" "$AGENT_REPO" ) || exit 1
 
-echo "== installers (copied as-is from the agent repo @ $AGENT_SHA) =="
+echo "== installers (from the agent repo @ $AGENT_SHA; the console's version line is stamped) =="
 git -C "$AGENT_REPO" show "$AGENT_SHA":install-agent.sh > "$OUT/install-agent.sh"
 git -C "$AGENT_REPO" show "$AGENT_SHA":install-panel.sh  > "$OUT/install-panel.sh" 2>/dev/null \
     || echo "NOTE: install-panel.sh not in agent repo at this SHA" >&2
@@ -279,6 +279,20 @@ if [ -f "$OUT/install-panel.sh" ]; then
     grep -q '^SCRIPT_VERSION="v[0-9]' "$OUT/install-panel.sh" \
         || { echo "FATAL: install-panel.sh has no explicit SCRIPT_VERSION" >&2; exit 1; }
     echo "installer version: $(sed -n 's/^SCRIPT_VERSION="\(.*\)"/\1/p' "$OUT/install-panel.sh" | head -1)"
+fi
+
+# The console belongs to this release and says so: its QUANTUM_VERSION line is
+# stamped with the version being built — the value the binaries report. A
+# release built by a workflow has no commit that carries that line yet. (The
+# console in a bundle therefore differs from the committed file by exactly
+# this line; the two installers are the committed bytes.)
+if [ -s "$OUT/quantum" ]; then
+    if grep -q '^QUANTUM_VERSION="' "$OUT/quantum"; then
+        sed -i "s/^QUANTUM_VERSION=.*/QUANTUM_VERSION=\"$VERSION\"/" "$OUT/quantum"
+        echo "console version: $VERSION (stamped at build time)"
+    else
+        echo "NOTE: the console has no QUANTUM_VERSION line — its version was not stamped" >&2
+    fi
 fi
 
 # RUNBOOK-FIXES items 1/17: the RELEASE-READY binary-hash table and the
