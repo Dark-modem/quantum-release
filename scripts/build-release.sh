@@ -71,14 +71,53 @@ for tool in go git openssl python3; do command -v "$tool" >/dev/null 2>&1 || { e
 # it refuses every engine artifact (fail closed). Same default path and
 # env override as scripts/pack-engine.sh so signed artifacts and pinned
 # key always match. The key itself stays OUTSIDE every repo.
-ENGINE_SIGNING_KEY="${QUANTUM_ENGINE_SIGNING_KEY:-$HOME/.quantum-release/engine-signing.key}"
-ENGINE_DEV_NOTICE=""
-if [ ! -f "$ENGINE_SIGNING_KEY" ]; then
-    mkdir -p "$(dirname "$ENGINE_SIGNING_KEY")"
-    openssl genpkey -algorithm ed25519 -out "$ENGINE_SIGNING_KEY" 2>/dev/null
-    ENGINE_DEV_NOTICE=1
-fi
-ENGINE_PUB_B64="$(openssl pkey -in "$ENGINE_SIGNING_KEY" -pubout -outform DER 2>/dev/null | base64 -w0)"
+#
+# A build on GitHub has no private engine key and needs none — only the
+# PUBLIC half goes into the binaries. QUANTUM_ENGINE_PUB_B64 is that half
+# (the value itself, or a file holding it: keys/engine-pub.b64 in this
+# repository). QUANTUM_REQUIRE_ENGINE_KEY=1 (every build a workflow
+# publishes) has no fallback: no key, or a key that is not the published
+# one (ENGINE_KEY_PIN), stops the build — never a generated DEV key.
+engine_public_key() { # sets ENGINE_PUB_B64 (and ENGINE_DEV_NOTICE); returns 1 on refusal
+    ENGINE_KEY_PIN="${QUANTUM_ENGINE_KEY_PIN:-40ab0b9f1360cc99cb2b85a698072edb2fbb6bbe6e4adcae11181d6d6b40160c}" # sha256 of the base64 text
+    local require="${QUANTUM_REQUIRE_ENGINE_KEY:-0}"
+    local signing_key="${QUANTUM_ENGINE_SIGNING_KEY:-$HOME/.quantum-release/engine-signing.key}"
+    local value="${QUANTUM_ENGINE_PUB_B64:-}" check pin_got
+    if [ -n "$value" ] && [ -f "$value" ]; then
+        value="$(tr -d '\r\n' < "$value")"
+    fi
+    ENGINE_DEV_NOTICE=""
+    if [ -z "$value" ]; then
+        if [ ! -f "$signing_key" ]; then
+            if [ "$require" = 1 ]; then
+                echo "FATAL: no engine-artifact key — set QUANTUM_ENGINE_PUB_B64 (keys/engine-pub.b64 holds the published public half) or QUANTUM_ENGINE_SIGNING_KEY; a required-key build never generates one" >&2
+                return 1
+            fi
+            mkdir -p "$(dirname "$signing_key")"
+            openssl genpkey -algorithm ed25519 -out "$signing_key" 2>/dev/null
+            ENGINE_DEV_NOTICE=1
+        fi
+        value="$(openssl pkey -in "$signing_key" -pubout -outform DER 2>/dev/null | base64 -w0)"
+    fi
+    # The value must BE an ed25519 public key in DER SPKI form: the agent
+    # compares engine artifacts against this exact text, so it is decoded
+    # and re-encoded here.
+    check="$(printf '%s' "$value" | base64 -d 2>/dev/null \
+        | openssl pkey -pubin -inform DER -outform DER 2>/dev/null | base64 -w0)"
+    if [ -z "$value" ] || [ "$check" != "$value" ]; then
+        echo "FATAL: the engine-artifact public key is not a base64 DER SPKI ed25519 key — build refused" >&2
+        return 1
+    fi
+    if [ "$require" = 1 ]; then
+        pin_got="$(printf '%s' "$value" | sha256sum | awk '{print $1}')"
+        if [ "$pin_got" != "$ENGINE_KEY_PIN" ]; then
+            echo "FATAL: engine-artifact public key is NOT the published one (sha256 $pin_got, want $ENGINE_KEY_PIN) — build refused" >&2
+            return 1
+        fi
+    fi
+    ENGINE_PUB_B64="$value"
+}
+engine_public_key || exit 1
 if [ -n "$ENGINE_DEV_NOTICE" ]; then
     cat >&2 <<ENGINEWARN
 
@@ -492,9 +531,15 @@ grep -E '"release"|"panel"|"agent"' "$MANIFEST" | head -4
 # hand-written hashes (RUNBOOK-FIXES 31). The engines folder is announced
 # via ENGINES_DIR (default: the dated dir pack-all-engines.sh last wrote);
 # its artifacts must verify against the SAME key the agent binaries pin —
-# scripts/verify-engines.sh <dir> does that check.
+# scripts/verify-engines.sh <dir> does that check. A build on GitHub ships
+# no engine store (the engines are the quantum-cores releases): there
+# ENGINES_LABEL names the ledger the build used and no folder is required.
 ENGINES_DIR="${ENGINES_DIR:-dist/engines-2026-11-09}"
-[ -d "$RELEASE_ROOT/$ENGINES_DIR" ] || { echo "FATAL: ENGINES_DIR $RELEASE_ROOT/$ENGINES_DIR does not exist" >&2; exit 1; }
+ENGINES_LABEL="${ENGINES_LABEL:-}"
+if [ -z "$ENGINES_LABEL" ]; then
+    [ -d "$RELEASE_ROOT/$ENGINES_DIR" ] || { echo "FATAL: ENGINES_DIR $RELEASE_ROOT/$ENGINES_DIR does not exist (a build without an engine store passes ENGINES_LABEL instead)" >&2; exit 1; }
+    ENGINES_LABEL="$ENGINES_DIR"
+fi
 # BACKEND-27: the label used to be hardcoded "RC6:" — the rc7 build would
 # have announced itself as RC6. Derive it from the version instead.
 case "$VERSION" in
@@ -502,7 +547,7 @@ case "$VERSION" in
     *-dryrun)   RC_LABEL="RC-DRAFT" ;;
     *)          RC_LABEL="RC-LINE" ;;
 esac
-RC_LINE="$(python3 - "$MANIFEST" "$ENGINES_DIR" <<PYRC
+RC_LINE="$(python3 - "$MANIFEST" "$ENGINES_LABEL" <<PYRC
 import json, sys
 m = json.load(open(sys.argv[1]))
 print("$RC_LABEL: dist/quantum-bundle-{}.zip <zip-sha256> protocol {} panel {} agent {} engines {}".format(
