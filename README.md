@@ -14,6 +14,26 @@ Requires: go, git, openssl, python3. Env overrides: PANEL_SHA, AGENT_SHA,
 QUANTUM_PANEL_REPO, QUANTUM_AGENT_REPO, RELEASE_ARCHS, PG_IMAGE_* n/a.
 Docs: 00-ADMIN/RUNBOOK-FA.md (operator, Persian), 00-ADMIN/HANDOFF.md.
 
+## Verify an offline bundle
+
+Run `bash scripts/verify-bundle.sh <bundle.zip> <trusted-zip-sha256>` before
+installation. Take the expected digest from an independently authenticated
+release record — not from the downloaded ZIP, a file next to it or the ZIP's
+own public key: every check after the first trusts material that travels
+inside the ZIP, so the digest is what anchors the chain. Automation may supply
+`QUANTUM_BUNDLE_SHA256` instead of the second argument. A missing or mismatching
+digest fails before anything is unpacked or run; no signing key or root access
+is needed. The verified snapshot's signatures, file hashes and native
+self-reports are then checked.
+
+`bash tests/installer_lifecycle_test.sh <verified-bundle.zip>` exercises a
+disposable, network-isolated container from a locally available `ubuntu:24.04`
+image and removes only the container it created. Exit 77 means Docker is not
+reachable — a skip, not a pass. `bash tests/installer_lifecycle_guard_test.sh`
+checks that resource ownership without Docker; it does not test an
+installation. `bash tests/verify_bundle_pin_test.sh` checks that nothing is
+unpacked before the digest is trusted.
+
 ## Channel catalog v1 (offline)
 
 `scripts/channel-catalog.py` produces and validates the signed channel catalog
