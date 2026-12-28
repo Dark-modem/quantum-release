@@ -1,0 +1,36 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+jobs:
+  hermetic-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      # Only the hermetic, no-network/no-secret suites run here. The
+      # installer lifecycle, cross-repo bootstrap and bundle smoke tests
+      # need a verified bundle, Docker or other repositories and stay out.
+      - name: Build release console test
+        run: bash tests/build_release_console_test.sh
+      - name: Build release key test
+        run: bash tests/build_release_key_test.sh
+      - name: Build release manifest test
+        run: bash tests/build_release_manifest_test.sh
+      - name: Installer lifecycle guard test
+        run: bash tests/installer_lifecycle_guard_test.sh
+      - name: Next version test
+        run: bash tests/next_version_test.sh
+      - name: Stage release test
+        run: bash tests/stage_release_test.sh
+      - name: Channel catalog tests
+        run: python3 -m unittest tests.test_channel_catalog
+      - name: Dev component tests
+        run: python3 -m unittest tests.test_dev_component
+      - name: Verify bundle pin test
+        run: bash tests/verify_bundle_pin_test.sh
+      - name: Verify engines test
+        run: bash tests/verify_engines_test.sh
